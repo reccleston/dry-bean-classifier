@@ -3,13 +3,14 @@
 Run:  streamlit run app.py
 """
 import json
-from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from features import FEATURES, tooltip
 from train import MODEL_DIR, load_beans, main as train_model
 
 st.set_page_config(page_title="Bean Classifier", page_icon="🫘", layout="wide")
@@ -20,71 +21,141 @@ def get_beans():
     return load_beans()
 
 
+def _load_metrics():
+    path = MODEL_DIR / "metrics.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 @st.cache_resource
 def get_model():
-    if not (MODEL_DIR / "bean_svm.joblib").exists():
-        with st.spinner("Training model for the first time..."):
+    # retrain if there is no model yet, or it was saved by an older train.py
+    if not (MODEL_DIR / "bean_svm.joblib").exists() or "test_index" not in _load_metrics():
+        with st.spinner("Training the model (first run only)..."):
             train_model()
-    model = joblib.load(MODEL_DIR / "bean_svm.joblib")
-    metrics = json.loads((MODEL_DIR / "metrics.json").read_text())
-    return model, metrics
+    return joblib.load(MODEL_DIR / "bean_svm.joblib"), _load_metrics()
 
 
 beans = get_beans()
 model, metrics = get_model()
 features = [c for c in beans.columns if c != "Class"]
 classes = metrics["classes"]
+test_beans = beans.loc[metrics["test_index"]]
+
+GROUPS = {
+    "Size": "Size measurements (pixels)",
+    "Shape": "Shape measurements",
+    "Shape factor": "Shape factors",
+}
+
+
+def glossary():
+    for group, title in GROUPS.items():
+        st.markdown(f"#### {title}")
+        for name, f in FEATURES.items():
+            if f["group"] == group:
+                st.markdown(f"**{name}**: {f['short']}  \n<small>{f['detail']}</small>",
+                            unsafe_allow_html=True)
+
 
 st.title("🫘 Dry Bean Classifier")
 st.caption(
-    "13,611 beans of 7 varieties, each described by 16 shape measurements taken from images "
+    "13,611 beans of 7 varieties, each described by 16 shape measurements taken from photos "
     "(Koklu & Ozkan, 2020)."
 )
 
-predict_tab, explore_tab, model_tab = st.tabs(["Classify a bean", "Explore the data", "Model performance"])
+predict_tab, explore_tab, model_tab, glossary_tab = st.tabs(
+    ["Classify a bean", "Explore the data", "Model performance", "What the measurements mean"]
+)
 
 # ---------------------------------------------------------------- classify
 with predict_tab:
-    st.subheader("Classify a bean")
+    mode = st.radio("Input", ["One bean", "Upload a CSV of beans"], horizontal=True, label_visibility="collapsed")
 
-    mode = st.radio("Input", ["Enter measurements", "Upload a CSV"], horizontal=True)
-
-    if mode == "Enter measurements":
-        st.write(
-            "Start from a real bean in the dataset, then change any measurement. "
-            "The prediction updates as you edit."
+    if mode == "One bean":
+        st.info(
+            "**How this works**\n\n"
+            "1. Choose a bean type. The app loads the 16 measurements of a **real bean of that type** that the "
+            "model was **never trained on**, or the **average** bean of that type.\n"
+            "2. The model sees only the 16 numbers, not the type you chose, and guesses which type the bean is.\n"
+            "3. The chart shows how confident the model is in each of the 7 types.\n\n"
+            "Edit any measurement to create a hypothetical bean and watch the prediction change. "
+            "Many measurements are calculated from each other, so changing just one can barely move the "
+            "prediction. Try changing related ones together, such as AspectRation, Eccentricity and "
+            "Compactness for a longer bean. "
+            "Hover over the **?** next to a measurement to see what it means.",
+            icon="💡",
         )
-        c1, c2 = st.columns([1, 1])
-        start_class = c1.selectbox("Start from a bean of type", sorted(beans["Class"].unique()))
-        if c2.button("Pick another random bean") or "sample_seed" not in st.session_state:
-            st.session_state.sample_seed = pd.Timestamp.now().value % 100_000
-        sample = beans[beans["Class"] == start_class].sample(1, random_state=st.session_state.sample_seed).iloc[0]
+
+        c1, c2, c3 = st.columns([1, 1.4, 1])
+        bean_type = c1.selectbox("Bean type", sorted(beans["Class"].unique()))
+        source = c2.radio("Start from", ["A real bean the model never saw", "The average bean of this type"])
+        real = source.startswith("A real")
+
+        # remember which bean is loaded; pick a new one when the type changes or the button is pressed
+        state = st.session_state
+        state.setdefault("nonce", 0)
+        new_bean = c3.button("🎲 Pick another bean", disabled=not real, use_container_width=True)
+        reset = c3.button("↺ Reset measurements", use_container_width=True)
+        if new_bean or state.get("bean_type") != bean_type or "bean_idx" not in state:
+            pool = test_beans.index[test_beans["Class"] == bean_type]
+            state.bean_idx = int(np.random.default_rng().choice(pool))
+            state.bean_type = bean_type
+            state.nonce += 1
+        if reset:
+            state.nonce += 1
+
+        if real:
+            start = beans.loc[state.bean_idx, features]
+            st.caption(f"Loaded bean #{state.bean_idx} from the dataset. Its true type is **{bean_type}**.")
+        else:
+            start = beans.loc[beans["Class"] == bean_type, features].mean()
+            st.caption(f"Loaded the average of all {(beans['Class'] == bean_type).sum():,} {bean_type} beans.")
 
         values = {}
-        cols = st.columns(4)
-        for i, f in enumerate(features):
-            lo, hi = float(beans[f].min()), float(beans[f].max())
-            values[f] = cols[i % 4].number_input(
-                f, min_value=lo, max_value=hi, value=float(sample[f]),
-                step=(hi - lo) / 100,  # a sensible step size for each feature's range
-                format="%.6f" if hi < 10 else "%.2f",
-                key=f"{f}-{start_class}-{st.session_state.sample_seed}",
-            )
+        for group, title in GROUPS.items():
+            st.markdown(f"**{title}**")
+            names = [n for n in features if FEATURES[n]["group"] == group]
+            cols = st.columns(4)
+            for i, f in enumerate(names):
+                lo, hi = float(beans[f].min()), float(beans[f].max())
+                values[f] = cols[i % 4].number_input(
+                    f, min_value=lo, max_value=hi, value=float(np.clip(start[f], lo, hi)),
+                    step=(hi - lo) / 100,  # a sensible step size for each feature's range
+                    format="%.6f" if hi < 10 else "%.2f",
+                    help=tooltip(f),
+                    key=f"{f}-{source}-{state.bean_type}-{state.nonce}",
+                )
 
-        row = pd.DataFrame([values])
-        probs = pd.Series(model.predict_proba(row)[0], index=model.classes_).sort_values(ascending=False)
-        top = probs.index[0]
+        row = pd.DataFrame([values])[features]
+        edited = not np.allclose(row.iloc[0].to_numpy(), start.to_numpy(), rtol=1e-6)
+        probs = pd.Series(model.predict_proba(row)[0], index=model.classes_)
+        top = probs.idxmax()
 
         st.divider()
         m1, m2 = st.columns([1, 2])
-        m1.metric("Predicted type", top, f"{probs.iloc[0]:.0%} confident", delta_color="off")
-        if top == start_class:
-            m1.success(f"Matches the starting bean ({start_class}).")
+        m1.metric("Model's prediction", top, f"{probs[top]:.0%} confident", delta_color="off")
+        if edited:
+            m1.info(f"You've edited the measurements, so this is now a hypothetical bean. "
+                    f"It started as a {bean_type}.")
+        elif top == bean_type:
+            m1.success(f"Correct. This bean really is a {bean_type}.")
         else:
-            m1.warning(f"The starting bean was {start_class}.")
-        fig = px.bar(probs[::-1], orientation="h", labels={"value": "probability", "index": ""})
-        fig.update_layout(showlegend=False, height=300, margin=dict(l=0, r=0, t=10, b=0))
+            m1.error(f"Wrong. This bean is really a {bean_type}.")
+
+        chart = probs.sort_values().rename("confidence").to_frame()
+        chart["bar"] = np.where(chart.index == bean_type,
+                                "Type you started from" if edited else "True type", "Other types")
+        fig = px.bar(chart, x="confidence", y=chart.index, color="bar", orientation="h",
+                     text=chart["confidence"].map("{:.0%}".format),
+                     color_discrete_map={"True type": "#2a9d8f", "Type you started from": "#2a9d8f",
+                                         "Other types": "#adb5bd"},
+                     title="Model confidence for each type",
+                     labels={"confidence": "", "y": "", "bar": ""})
+        fig.update_traces(textposition="outside", cliponaxis=False)
+        fig.update_layout(height=330, margin=dict(l=0, r=40, t=40, b=0),
+                          legend=dict(orientation="h", y=-0.12))
         fig.update_xaxes(range=[0, 1], tickformat=".0%")
+        fig.update_yaxes(title=None)
         m2.plotly_chart(fig, use_container_width=True)
 
     else:
@@ -98,7 +169,7 @@ with predict_tab:
             else:
                 probs = model.predict_proba(df[features])
                 out = df.copy()
-                out.insert(0, "Predicted", model.predict(df[features]))
+                out.insert(0, "Predicted", model.classes_[probs.argmax(axis=1)])
                 out.insert(1, "Confidence", probs.max(axis=1).round(3))
                 if "Class" in df.columns:
                     st.metric("Accuracy on this file", f"{(out['Predicted'] == df['Class']).mean():.1%}")
@@ -118,6 +189,7 @@ with explore_tab:
     x = c1.selectbox("X axis", features, index=features.index("MajorAxisLength"))
     y = c2.selectbox("Y axis", features, index=features.index("MinorAxisLength"))
     n = c3.slider("Beans per type to plot", 50, 1000, 300, step=50)
+    st.caption(f"**{x}**: {FEATURES[x]['short']}  \n**{y}**: {FEATURES[y]['short']}")
     sample = beans.groupby("Class").sample(n=n, replace=True, random_state=1).drop_duplicates()
     fig = px.scatter(sample, x=x, y=y, color="Class", opacity=0.6, height=500,
                      category_orders={"Class": classes},
@@ -128,6 +200,7 @@ with explore_tab:
     st.dataframe(beans.groupby("Class").mean(numeric_only=True), use_container_width=True)
 
     st.subheader("How the measurements relate")
+    st.caption("1 = always rise together, −1 = one rises as the other falls, 0 = unrelated.")
     corr = beans[features].corr()
     fig = px.imshow(corr, color_continuous_scale="RdBu_r", zmin=-1, zmax=1, height=650)
     st.plotly_chart(fig, use_container_width=True)
@@ -145,6 +218,9 @@ with model_tab:
     st.dataframe(report.style.format({"precision": "{:.2f}", "recall": "{:.2f}",
                                       "f1-score": "{:.2f}", "support": "{:.0f}"}),
                  use_container_width=True)
+    st.caption("**Precision**: when the model says a type, how often it's right. "
+               "**Recall**: of the beans of that type, how many it found. "
+               "**Support**: how many test beans of that type there were.")
 
     st.subheader("Confusion matrix")
     st.caption("Rows are the true type, columns the predicted type. Off-diagonal cells are mistakes.")
@@ -152,3 +228,20 @@ with model_tab:
     fig = px.imshow(cm, text_auto=True, color_continuous_scale="Blues",
                     labels={"x": "Predicted", "y": "True"}, height=550)
     st.plotly_chart(fig, use_container_width=True)
+
+# ---------------------------------------------------------------- glossary
+with glossary_tab:
+    st.subheader("What the 16 measurements mean")
+    st.write(
+        "Each bean was photographed on its own, and its outline was traced. Every measurement comes from "
+        "that outline, so lengths are in **pixels** and areas in **pixels²**. "
+        "In the formulas, A = Area, P = Perimeter, L = MajorAxisLength and l = MinorAxisLength."
+    )
+    st.markdown(
+        "- **Size** measurements say how big the bean is.\n"
+        "- **Shape** measurements are ratios, so they describe the outline regardless of size: "
+        "how long, round or dented it is.\n"
+        "- **Shape factors** mix size and shape. The original paper uses them without naming what they "
+        "capture; the descriptions below come from their formulas."
+    )
+    glossary()

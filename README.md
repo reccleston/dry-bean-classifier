@@ -11,6 +11,7 @@ The dataset has **13,611 beans** of 7 types (Barbunya, Bombay, Cali, Dermason, H
 | File | What it does |
 |---|---|
 | `app.py` | Streamlit web app: classify a bean, explore the data, see how well the model does |
+| `features.py` | Plain-language descriptions and formulas for the 16 measurements |
 | `train.py` | Trains the classifier used by the app and saves it to `models/` |
 | `beans.ipynb` | The analysis notebook: exploration, PCA, feature importance, SVMs and a neural net |
 | `beans_original.ipynb` | The original notebook, kept unchanged for comparison |
@@ -39,21 +40,52 @@ jupyter notebook beans.ipynb
 
 ## The app
 
-It has three tabs.
+It has four tabs.
 
-- **Classify a bean.** Pick a bean type to start from a real bean in the dataset, then change any of its 16 measurements. The app shows the predicted type and the model's confidence for every type, updating as you edit. You can also upload a CSV of many beans and download the predictions. If the file has a `Class` column, the app reports the accuracy on it.
+- **Classify a bean.** Choose a bean type. The app loads the 16 measurements of a real bean of that type, picked at random from the beans the model was **never trained on**, or the average bean of that type. The model sees only the numbers, not the type you chose, and guesses which type it is.
+  - **The result** shows the model's guess and whether it was right.
+  - **The bar chart** shows the model's confidence in each of the 7 types. They add up to 100%, and the true type is highlighted.
+  - **Editing any measurement** turns it into a hypothetical bean, and the prediction updates as you type. Many measurements are calculated from each other, so changing related ones together, such as AspectRation, Eccentricity and Compactness, has more effect than changing one.
+  - **Hovering** over the **?** next to a measurement explains it.
+  - **A CSV of many beans** can also be uploaded, and the predictions downloaded.
 - **Explore the data.** Shows how many beans there are of each type, a scatter plot of any two measurements coloured by type, the average measurements per type and a correlation heatmap.
 - **Model performance.** Shows test accuracy, precision and recall for each type, and a confusion matrix of which types get mixed up.
+- **What the measurements mean.** A plain-language guide to all 16 measurements, with their formulas.
 
-| Explore the data | Model performance |
+| Model's guess for one bean | Explore the data |
 |---|---|
-| ![Explore](docs/explore.png) | ![Performance](docs/performance.png) |
+| ![Result](docs/result.png) | ![Explore](docs/explore.png) |
 
 ### The model
 
 The app uses a **linear support vector machine (SVM)** on all 16 measurements, after scaling each to the same range. It is trained on 75% of the beans and tested on the 25% it never saw, keeping the proportion of each type the same in both. It scores **92.8% test accuracy**. Most of its mistakes are Sira beans confused with Dermason, and Barbunya with Cali. Those pairs overlap a lot in shape.
 
 The SVM's scores are calibrated into probabilities so the app can show a confidence for each type.
+
+## The 16 measurements
+
+Each bean was photographed on its own and its outline traced, so lengths are in pixels and areas in pixels². A = Area, P = Perimeter, L = MajorAxisLength, l = MinorAxisLength.
+
+| Measurement | What it means | Details |
+|---|---|---|
+| Area | How big the bean looks in the photo. | The number of pixels inside the bean's outline (A). |
+| Perimeter | The length of the bean's outline. | The distance all the way around the bean's edge (P). Bumpy or long beans have a bigger perimeter for their size. |
+| MajorAxisLength | How long the bean is. | The length of the longest line that fits across the bean (L). |
+| MinorAxisLength | How wide the bean is. | The longest line across the bean at right angles to its length (l). |
+| ConvexArea | The area if the outline were stretched tight like a rubber band. | Pixels inside the smallest convex shape that contains the bean. It fills in any dents, so it is always at least as big as Area. |
+| EquivDiameter | The diameter of a circle with the same area as the bean. | √(4A/π). A single number for overall size that ignores shape. |
+| AspectRation | Length divided by width. 1 = as wide as long; bigger = longer and thinner. | L / l. (The column name is misspelled in the original dataset.) |
+| Eccentricity | How stretched the bean is, from 0 (a circle) to nearly 1 (a long oval). | The eccentricity of the ellipse with the same spread as the bean. It tells a similar story to AspectRation. |
+| Extent | How much of its bounding rectangle the bean fills. | Area ÷ the area of the smallest upright rectangle around the bean. Lower values mean a more irregular or tilted shape. |
+| Solidity | How free of dents the outline is. 1 = no dents at all. | Area / ConvexArea. Also called convexity. Almost every bean is above 0.97, so small differences matter. |
+| roundness | How close the outline is to a circle. 1 = a perfect circle. | 4πA / P². Smooth, round beans score high; long or bumpy ones lower. |
+| Compactness | How round the bean is, judged by its length. 1 = a circle. | EquivDiameter / L: the width of a same-area circle divided by the bean's length. |
+| ShapeFactor1 | Length relative to area. Higher for small, elongated beans. | L / A. |
+| ShapeFactor2 | Area relative to length cubed. Higher for small, round beans. | A / L³. |
+| ShapeFactor3 | Area compared with a circle as wide as the bean is long. 1 = a circle. | 4A / (πL²), which equals Compactness². |
+| ShapeFactor4 | How closely the bean matches a perfect ellipse of its length and width. 1 = exact. | A / (π · L/2 · l/2). Almost every bean is above 0.98. |
+
+The dataset's own description gets Extent and Solidity backwards: the real values are bean area divided by the box and hull areas, as listed here. The four ShapeFactors aren't defined in the dataset, so their formulas were worked out from the values themselves. All formulas match the data to rounding error.
 
 ## The notebook
 

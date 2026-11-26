@@ -51,6 +51,8 @@ def main():
         "confusion_matrix": confusion_matrix(y_test, yhat, labels=classes).tolist(),
         "n_train": len(X_train),
         "n_test": len(X_test),
+        # row numbers of the held-out beans, so the app can pick only beans the model never saw
+        "test_index": [int(i) for i in X_test.index],
     }
 
     MODEL_DIR.mkdir(exist_ok=True)
