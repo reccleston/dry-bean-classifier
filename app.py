@@ -10,6 +10,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from bean_image import CELL, bean_image
 from features import FEATURES, tooltip
 from train import MODEL_DIR, load_beans, main as train_model
 
@@ -19,6 +20,11 @@ st.set_page_config(page_title="Bean Classifier", page_icon="🫘", layout="wide"
 @st.cache_data
 def get_beans():
     return load_beans()
+
+
+@st.cache_data(max_entries=200)
+def draw_bean(major, minor, solidity):
+    return bean_image(major, minor, solidity)
 
 
 def _load_metrics():
@@ -77,7 +83,8 @@ with predict_tab:
             "1. Choose a bean type. The app loads the 16 measurements of a **real bean of that type** that the "
             "model was **never trained on**, or the **average** bean of that type.\n"
             "2. The model sees only the 16 numbers, not the type you chose, and guesses which type the bean is.\n"
-            "3. The chart shows how confident the model is in each of the 7 types.\n\n"
+            "3. The chart shows how confident the model is in each of the 7 types, next to a pixel picture "
+            "of the bean drawn from its measurements.\n\n"
             "Edit any measurement to create a hypothetical bean and watch the prediction change. "
             "Many measurements are calculated from each other, so changing just one can barely move the "
             "prediction. Try changing related ones together, such as AspectRation, Eccentricity and "
@@ -132,7 +139,9 @@ with predict_tab:
         top = probs.idxmax()
 
         st.divider()
-        m1, m2 = st.columns([1, 2])
+        pic, m1, m2 = st.columns([1.3, 1, 2])
+        pic.image(draw_bean(values["MajorAxisLength"], values["MinorAxisLength"], values["Solidity"]),
+                  caption="This bean", use_container_width=True)
         m1.metric("Model's prediction", top, f"{probs[top]:.0%} confident", delta_color="off")
         if edited:
             m1.info(f"You've edited the measurements, so this is now a hypothetical bean. "
@@ -157,6 +166,21 @@ with predict_tab:
         fig.update_xaxes(range=[0, 1], tickformat=".0%")
         fig.update_yaxes(title=None)
         m2.plotly_chart(fig, use_container_width=True)
+
+        st.caption(
+            "**About the picture:** it's drawn from the bean's length (MajorAxisLength), width "
+            "(MinorAxisLength) and Solidity, which sets how deep the dent in its side is. "
+            f"Each square is {CELL}×{CELL} pixels of the original photo, and every bean is drawn at the same "
+            "scale, so you can compare sizes. The model never sees the picture, only the 16 numbers."
+        )
+        with st.expander("Compare with the average bean of each type", expanded=True):
+            avg = beans.groupby("Class")[features].mean()
+            cols = st.columns(len(avg))
+            for col, (name, r) in zip(cols, avg.iterrows()):
+                label = f"**{name}**" + (" (prediction)" if name == top else "")
+                col.image(draw_bean(r["MajorAxisLength"], r["MinorAxisLength"], r["Solidity"]),
+                          use_container_width=True)
+                col.markdown(label)
 
     else:
         st.write(f"Upload a CSV with these columns: `{', '.join(features)}`. A `Class` column is optional.")

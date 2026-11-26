@@ -11,6 +11,7 @@ The dataset has **13,611 beans** of 7 types (Barbunya, Bombay, Cali, Dermason, H
 | File | What it does |
 |---|---|
 | `app.py` | Streamlit web app: classify a bean, explore the data, see how well the model does |
+| `bean_image.py` | Draws the pixel-art picture of a bean from its measurements |
 | `features.py` | Plain-language descriptions and formulas for the 16 measurements |
 | `train.py` | Trains the classifier used by the app and saves it to `models/` |
 | `beans.ipynb` | The analysis notebook: exploration, PCA, feature importance, SVMs and a neural net |
@@ -45,6 +46,7 @@ It has four tabs.
 - **Classify a bean.** Choose a bean type. The app loads the 16 measurements of a real bean of that type, picked at random from the beans the model was **never trained on**, or the average bean of that type. The model sees only the numbers, not the type you chose, and guesses which type it is.
   - **The result** shows the model's guess and whether it was right.
   - **The bar chart** shows the model's confidence in each of the 7 types. They add up to 100%, and the true type is highlighted.
+  - **A pixel-art picture** of the bean is drawn from its length, width and Solidity, which sets the depth of the dent in its side. Every bean is drawn at the same scale, and the average bean of each type is shown beside it for comparison. The picture is for people only. The model never sees it, just the 16 numbers.
   - **Editing any measurement** turns it into a hypothetical bean, and the prediction updates as you type. Many measurements are calculated from each other, so changing related ones together, such as AspectRation, Eccentricity and Compactness, has more effect than changing one.
   - **Hovering** over the **?** next to a measurement explains it.
   - **A CSV of many beans** can also be uploaded, and the predictions downloaded.
@@ -52,7 +54,7 @@ It has four tabs.
 - **Model performance.** Shows test accuracy, precision and recall for each type, and a confusion matrix of which types get mixed up.
 - **What the measurements mean.** A plain-language guide to all 16 measurements, with their formulas.
 
-| Model's guess for one bean | Explore the data |
+| A bean, its picture and the model's guess | Explore the data |
 |---|---|
 | ![Result](docs/result.png) | ![Explore](docs/explore.png) |
 
