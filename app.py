@@ -10,7 +10,8 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from bean_image import CELL, bean_image
+from bean_image import CELL, bean_image, bean_mask
+from drawing import decode, drawing_pad, encode, measure_shape
 from features import FEATURES, tooltip
 from train import MODEL_DIR, load_beans, main as train_model
 
@@ -63,14 +64,39 @@ def glossary():
                             unsafe_allow_html=True)
 
 
+def confidence_chart(probs, highlight=None, highlight_label="True type"):
+    """Horizontal bar chart of the model's confidence for each type."""
+    chart = probs.sort_values().rename("confidence").to_frame()
+    chart["bar"] = np.where(chart.index == highlight, highlight_label, "Other types")
+    fig = px.bar(chart, x="confidence", y=chart.index, color="bar", orientation="h",
+                 text=chart["confidence"].map("{:.0%}".format),
+                 color_discrete_map={highlight_label: "#2a9d8f", "Other types": "#adb5bd"},
+                 title="Model confidence for each type",
+                 labels={"confidence": "", "y": "", "bar": ""})
+    fig.update_traces(textposition="outside", cliponaxis=False)
+    fig.update_layout(height=330, margin=dict(l=0, r=40, t=40, b=0),
+                      legend=dict(orientation="h", y=-0.12), showlegend=highlight is not None)
+    fig.update_xaxes(range=[0, 1], tickformat=".0%")
+    fig.update_yaxes(title=None)
+    return fig
+
+
+@st.cache_data
+def type_shapes():
+    """Pixel-grid shape of the average bean of each type, as '0'/'1' strings."""
+    avg = beans.groupby("Class")[features].mean()
+    return {name: encode(bean_mask(r["MajorAxisLength"], r["MinorAxisLength"], r["Solidity"]))
+            for name, r in avg.iterrows()}
+
+
 st.title("🫘 Dry Bean Classifier")
 st.caption(
     "13,611 beans of 7 varieties, each described by 16 shape measurements taken from photos "
     "(Koklu & Ozkan, 2020)."
 )
 
-predict_tab, explore_tab, model_tab, glossary_tab = st.tabs(
-    ["Classify a bean", "Explore the data", "Model performance", "What the measurements mean"]
+predict_tab, draw_tab, explore_tab, model_tab, glossary_tab = st.tabs(
+    ["Classify a bean", "Draw a bean", "Explore the data", "Model performance", "What the measurements mean"]
 )
 
 # ---------------------------------------------------------------- classify
@@ -151,20 +177,7 @@ with predict_tab:
         else:
             m1.error(f"Wrong. This bean is really a {bean_type}.")
 
-        chart = probs.sort_values().rename("confidence").to_frame()
-        chart["bar"] = np.where(chart.index == bean_type,
-                                "Type you started from" if edited else "True type", "Other types")
-        fig = px.bar(chart, x="confidence", y=chart.index, color="bar", orientation="h",
-                     text=chart["confidence"].map("{:.0%}".format),
-                     color_discrete_map={"True type": "#2a9d8f", "Type you started from": "#2a9d8f",
-                                         "Other types": "#adb5bd"},
-                     title="Model confidence for each type",
-                     labels={"confidence": "", "y": "", "bar": ""})
-        fig.update_traces(textposition="outside", cliponaxis=False)
-        fig.update_layout(height=330, margin=dict(l=0, r=40, t=40, b=0),
-                          legend=dict(orientation="h", y=-0.12))
-        fig.update_xaxes(range=[0, 1], tickformat=".0%")
-        fig.update_yaxes(title=None)
+        fig = confidence_chart(probs, bean_type, "Type you started from" if edited else "True type")
         m2.plotly_chart(fig, use_container_width=True)
 
         st.caption(
@@ -199,6 +212,75 @@ with predict_tab:
                     st.metric("Accuracy on this file", f"{(out['Predicted'] == df['Class']).mean():.1%}")
                 st.dataframe(out, use_container_width=True)
                 st.download_button("Download predictions", out.to_csv(index=False), "predictions.csv")
+
+# ---------------------------------------------------------------- draw
+with draw_tab:
+    st.info(
+        "**Draw a bean and the model will say which type it's most like.**\n\n"
+        f"The grid uses the same scale as the bean pictures: each square is {CELL}×{CELL} pixels of the "
+        "original bean photos, so **size matters**. A small round shape and a big round shape are "
+        "different beans. Draw an outline or a filled shape. Outlines are filled in for you. "
+        "Your drawing is measured the same way as the real beans, and those 16 measurements go to the model.",
+        icon="✏️",
+    )
+
+    shapes = type_shapes()
+    state = st.session_state
+    state.setdefault("draw_load", None)
+
+    g1, g2, g3 = st.columns([1.2, 1.2, 1])
+    guide = g1.selectbox("Show a faint guide of", ["No guide"] + list(shapes),
+                         help="Dots show the size and shape of that type's average bean. Trace over it or ignore it.")
+    start_from = g2.selectbox("Or start from the shape of", list(shapes))
+    g3.write("")  # line the button up with the select boxes
+    if g3.button("Load this shape", use_container_width=True):
+        token = (state.draw_load or {}).get("token", 0) + 1
+        state.draw_load = {"token": token, "cells": shapes[start_from], "send": True}
+
+    pad_col, result_col = st.columns([3, 2], gap="large")
+    with pad_col:
+        cells = drawing_pad("bean_pad", template=None if guide == "No guide" else shapes[guide],
+                            load=state.draw_load)
+
+    with result_col:
+        drawn = decode(cells) if len(cells) == len(next(iter(shapes.values()))) else None
+        measured = measure_shape(drawn) if drawn is not None else None
+        if measured is None:
+            st.markdown("#### Waiting for a drawing")
+            st.write("Draw a bean shape on the grid. The result appears here when you lift your mouse or finger.")
+        else:
+            row = pd.DataFrame([measured])[features]
+            probs = pd.Series(model.predict_proba(row)[0], index=model.classes_)
+            top = probs.idxmax()
+            st.metric("Your drawing is most like", top, f"{probs[top]:.0%} confident", delta_color="off")
+            st.plotly_chart(confidence_chart(probs, top, "Best match"), use_container_width=True)
+
+            # warn when the drawing is outside anything in the dataset
+            lo, hi = beans[features].min(), beans[features].max()
+            outside = [f for f in ["Area", "MajorAxisLength", "MinorAxisLength", "AspectRation", "Solidity"]
+                       if not lo[f] <= measured[f] <= hi[f]]
+            if outside:
+                st.warning(
+                    "Your drawing is unlike any real bean in the dataset "
+                    f"({', '.join(outside)} out of range), so treat this guess with caution."
+                )
+
+    if measured is not None:
+        with st.expander("The 16 measurements of your drawing"):
+            avg = beans.groupby("Class")[features].mean()
+            table = pd.DataFrame({
+                "Your drawing": pd.Series(measured)[features],
+                f"Average {top}": avg.loc[top],
+                "Smallest real bean": beans[features].min(),
+                "Largest real bean": beans[features].max(),
+            })
+            st.dataframe(table.style.format("{:.4g}"), use_container_width=True)
+            st.caption(
+                "Drawings are measured after smoothing the square edges. Two measurements come out a little "
+                "differently from real beans: drawings sit straight on the grid, while the photographed beans "
+                "lay at random angles, so Extent is usually higher; and the leftover stair-step edges make "
+                "roundness slightly lower."
+            )
 
 # ---------------------------------------------------------------- explore
 with explore_tab:

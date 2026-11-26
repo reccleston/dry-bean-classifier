@@ -12,6 +12,7 @@ The dataset has **13,611 beans** of 7 types (Barbunya, Bombay, Cali, Dermason, H
 |---|---|
 | `app.py` | Streamlit web app: classify a bean, explore the data, see how well the model does |
 | `bean_image.py` | Draws the pixel-art picture of a bean from its measurements |
+| `drawing.py` | The drawing pad, and the code that measures a drawn shape the same way as the real beans |
 | `features.py` | Plain-language descriptions and formulas for the 16 measurements |
 | `train.py` | Trains the classifier used by the app and saves it to `models/` |
 | `beans.ipynb` | The analysis notebook: exploration, PCA, feature importance, SVMs and a neural net |
@@ -41,7 +42,7 @@ jupyter notebook beans.ipynb
 
 ## The app
 
-It has four tabs.
+It has five tabs.
 
 - **Classify a bean.** Choose a bean type. The app loads the 16 measurements of a real bean of that type, picked at random from the beans the model was **never trained on**, or the average bean of that type. The model sees only the numbers, not the type you chose, and guesses which type it is.
   - **The result** shows the model's guess and whether it was right.
@@ -50,13 +51,21 @@ It has four tabs.
   - **Editing any measurement** turns it into a hypothetical bean, and the prediction updates as you type. Many measurements are calculated from each other, so changing related ones together, such as AspectRation, Eccentricity and Compactness, has more effect than changing one.
   - **Hovering** over the **?** next to a measurement explains it.
   - **A CSV of many beans** can also be uploaded, and the predictions downloaded.
+- **Draw a bean.** Draw a shape on a pixel grid, and the model says which type it's most like.
+  - **The grid** uses the same scale as the bean pictures: each square is 12×12 pixels of the original photos, so size matters.
+  - **Drawing tools:** draw, erase, three brush sizes and clear. You can draw a filled shape or just an outline; outlines are filled in for you.
+  - **Guides:** faint dots can show the size and shape of any type's average bean, or you can load that shape to start from and edit it.
+  - **How it's measured:** the drawing is scaled up to photo pixels and smoothed, then measured with scikit-image's `regionprops`, which uses the same definitions as the dataset. Thin stray strokes and nubs are trimmed first, because even a few stray squares change Solidity enough to change the answer.
+  - **Limits:** drawings sit straight on the grid, while the photographed beans lay at random angles, so Extent comes out a bit higher than for real beans, and roundness a bit lower. Of the 7 average bean shapes drawn on the grid, the model recognises 6. Cali comes out as Barbunya, a pair it also mixes up on real beans.
 - **Explore the data.** Shows how many beans there are of each type, a scatter plot of any two measurements coloured by type, the average measurements per type and a correlation heatmap.
 - **Model performance.** Shows test accuracy, precision and recall for each type, and a confusion matrix of which types get mixed up.
 - **What the measurements mean.** A plain-language guide to all 16 measurements, with their formulas.
 
-| A bean, its picture and the model's guess | Explore the data |
+| A bean, its picture and the model's guess | Drawing a bean |
 |---|---|
-| ![Result](docs/result.png) | ![Explore](docs/explore.png) |
+| ![Result](docs/result.png) | ![Draw](docs/draw.png) |
+
+![Explore the data](docs/explore.png)
 
 ### The model
 
